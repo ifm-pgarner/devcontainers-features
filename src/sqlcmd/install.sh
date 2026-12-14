@@ -20,8 +20,10 @@ if ! command -v apt-get >/dev/null 2>&1; then
     exit 1
 fi
 
-# shellcheck disable=SC1091
-. /etc/os-release
+# Read os-release in a subshell: it defines its own VERSION variable, which
+# would otherwise overwrite the feature's VERSION option.
+ID="$(. /etc/os-release && echo "${ID}")"
+VERSION_ID="$(. /etc/os-release && echo "${VERSION_ID}")"
 case "${ID}" in
     ubuntu | debian) ;;
     *)
