@@ -6,6 +6,7 @@ for our development containers:
 - **`snow-cli`** — the Snowflake CLI (`snow`).
 - **`playwright-cli`** — the Playwright CLI (`playwright`) plus browser binaries.
 - **`databricks-cli`** — the Databricks CLI (`databricks`).
+- **`sqlcmd`** — Microsoft's `sqlcmd` CLI (go-sqlcmd).
 
 Each Feature is published to GHCR when changes are merged to the `main` branch.
 
@@ -250,6 +251,68 @@ For CI/automation, use OAuth M2M with a service principal: supply
 `DATABRICKS_HOST`, `DATABRICKS_CLIENT_ID` and `DATABRICKS_CLIENT_SECRET` from
 your CI secret store.
 
+## sqlcmd
+
+### What it installs
+
+- Microsoft's [`sqlcmd`](https://github.com/microsoft/go-sqlcmd) (go-sqlcmd)
+  prebuilt binary from the GitHub releases, installed to `/usr/local/bin` so
+  it's on `PATH` for every user. `latest` is resolved at build time and the
+  archive is verified against the SHA256 digest GitHub publishes for the asset.
+  Releases without a published digest (older than about v1.9) are refused.
+  Supports `amd64` and `arm64`, on any distro.
+
+Published image:
+
+```
+ghcr.io/ifm-pgarner/devcontainers-features/sqlcmd
+```
+
+### Usage
+
+```jsonc
+"features": {
+    "ghcr.io/ifm-pgarner/devcontainers-features/sqlcmd:1": {}
+}
+```
+
+#### Options
+
+| Option    | Default  | Description                                                    |
+| --------- | -------- | -------------------------------------------------------------- |
+| `version` | `latest` | `sqlcmd` version to install (e.g. `1.10.0`).                    |
+
+### Using your host connection profiles
+
+`sqlcmd` keeps named connection profiles in `~/.sqlcmd/sqlconfig`. The Feature
+does not copy or manage them. Bind-mount your host `~/.sqlcmd` directory in your
+`devcontainer.json` (same approach as `snow-cli`):
+
+```jsonc
+"mounts": [
+    "source=${localEnv:HOME}${localEnv:USERPROFILE}/.sqlcmd,target=/home/vscode/.sqlcmd,type=bind"
+]
+```
+
+Then confirm the profiles are visible:
+
+```bash
+sqlcmd config get-contexts
+```
+
+Notes:
+
+- **The host directory must exist** before the container starts, or Docker
+  fails the bind mount. Create it first (e.g. `sqlcmd config add-context ...`
+  on the host, or `mkdir ~/.sqlcmd`).
+- The mount is read-write, so `sqlcmd config use-context` inside the container
+  changes your host's current context.
+- Passwords created with `--password-encryption dpapi` on **Windows** hosts
+  cannot be decrypted in a Linux container. Use `none`, or supply the password
+  via `SQLCMDPASSWORD` from your own secret store.
+- `sqlconfig` can hold passwords in plaintext (base64 only). Never commit it or
+  bake it into an image.
+
 ## Repository layout
 
 ```
@@ -261,9 +324,12 @@ your CI secret store.
 │   ├── playwright-cli/
 │   │   ├── devcontainer-feature.json   # Feature metadata + options
 │   │   └── install.sh                  # Install logic (npm → playwright + browsers)
-│   └── databricks-cli/
+│   ├── databricks-cli/
+│   │   ├── devcontainer-feature.json   # Feature metadata + options
+│   │   └── install.sh                  # Install logic (GitHub release → databricks)
+│   └── sqlcmd/
 │       ├── devcontainer-feature.json   # Feature metadata + options
-│       └── install.sh                  # Install logic (GitHub release → databricks)
+│       └── install.sh                  # Install logic (GitHub release → sqlcmd)
 ├── test/
 │   ├── snow-cli/
 │   │   ├── test.sh                     # Default test
@@ -274,10 +340,14 @@ your CI secret store.
 │   │   ├── scenarios.json              # Scenario definitions
 │   │   ├── install_cli_only.sh         # Scenario test (browsers=none)
 │   │   └── install_firefox.sh          # Scenario test (browsers=firefox)
-│   └── databricks-cli/
+│   ├── databricks-cli/
+│   │   ├── test.sh                     # Default test
+│   │   ├── scenarios.json              # Scenario definitions
+│   │   └── install_pinned_version.sh   # Scenario test (version=0.250.0)
+│   └── sqlcmd/
 │       ├── test.sh                     # Default test
 │       ├── scenarios.json              # Scenario definitions
-│       └── install_pinned_version.sh   # Scenario test (version=0.250.0)
+│       └── install_pinned_version.sh   # Scenario test (version=1.10.0)
 └── .github/workflows/
     ├── release.yaml                # Publish to GHCR + generate docs
     └── test.yaml                   # Run feature tests in CI
