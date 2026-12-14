@@ -1,8 +1,12 @@
 #!/usr/bin/env bash
 #-------------------------------------------------------------------------------------------------------------
-# Installs Microsoft's `sqlcmd` CLI (go-sqlcmd) from the official Microsoft
-# package repository (packages.microsoft.com), so the package is GPG-verified
-# by apt. Supports Debian and Ubuntu base images.
+# Installs Microsoft's `sqlcmd` CLI (go-sqlcmd) into /usr/local/bin so every
+# user in the container can run it.
+#
+# Downloads the prebuilt binary from the microsoft/go-sqlcmd GitHub releases
+# (distro-independent, unlike the Microsoft apt repo which lags new Ubuntu
+# releases) and verifies it against the SHA256 digest GitHub publishes for the
+# release asset.
 #
 # Credentials are NOT handled here: connection profiles live in
 # ~/.sqlcmd/sqlconfig and are bind-mounted from the host by the consumer's
@@ -12,69 +16,87 @@ set -euo pipefail
 
 # Feature options are passed in as UPPERCASE environment variables.
 VERSION="${VERSION:-latest}"
+TARGET_DIR="/usr/local/bin"
+REPO="microsoft/go-sqlcmd"
 
 echo "Activating feature 'sqlcmd' (version=${VERSION})"
 
-if ! command -v apt-get >/dev/null 2>&1; then
-    echo "ERROR: this feature needs a Debian/Ubuntu base image (apt-get not found)." >&2
-    exit 1
+# ---------------------------------------------------------------------------
+# Ensure the tools we need are present.
+# ---------------------------------------------------------------------------
+missing=0
+for tool in curl tar bzip2 sha256sum; do
+    command -v "${tool}" >/dev/null 2>&1 || missing=1
+done
+if [ "${missing}" -eq 1 ]; then
+    if command -v apt-get >/dev/null 2>&1; then
+        echo "Installing prerequisites with apt-get..."
+        apt-get update -y
+        DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends curl ca-certificates tar bzip2 coreutils
+        rm -rf /var/lib/apt/lists/*
+    else
+        echo "ERROR: curl, tar, bzip2 and sha256sum are required and no apt-get was found to install them." >&2
+        exit 1
+    fi
 fi
 
-# Read os-release in a subshell: it defines its own VERSION variable, which
-# would otherwise overwrite the feature's VERSION option.
-ID="$(. /etc/os-release && echo "${ID}")"
-VERSION_ID="$(. /etc/os-release && echo "${VERSION_ID}")"
-case "${ID}" in
-    ubuntu | debian) ;;
+case "$(uname -m)" in
+    x86_64 | amd64)  ARCH="amd64" ;;
+    aarch64 | arm64) ARCH="arm64" ;;
     *)
-        echo "ERROR: unsupported distro '${ID}'. Only Debian and Ubuntu are supported." >&2
+        echo "ERROR: unsupported architecture '$(uname -m)'." >&2
         exit 1
         ;;
 esac
 
-# Microsoft publishes Debian repos by major version and Ubuntu repos by full VERSION_ID.
-REPO_VERSION="${VERSION_ID}"
-if [ "${ID}" = "debian" ]; then
-    REPO_VERSION="${VERSION_ID%%.*}"
+# ---------------------------------------------------------------------------
+# Resolve 'latest' via the /releases/latest redirect (no API rate limit).
+# ---------------------------------------------------------------------------
+if [ "${VERSION}" = "latest" ]; then
+    LATEST_URL="$(curl -fsSL -o /dev/null -w '%{url_effective}' "https://github.com/${REPO}/releases/latest")"
+    VERSION="${LATEST_URL##*/}"
+fi
+VERSION="${VERSION#v}"
+if ! [[ "${VERSION}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+    echo "ERROR: could not determine a valid sqlcmd version (got '${VERSION}')." >&2
+    exit 1
 fi
 
-export DEBIAN_FRONTEND=noninteractive
-apt-get update -y
-apt-get install -y --no-install-recommends curl ca-certificates
-
-# ---------------------------------------------------------------------------
-# Register the Microsoft repository (the documented method: a small
-# packages-microsoft-prod .deb that installs the signing key and sources list).
-# ---------------------------------------------------------------------------
+FILE="sqlcmd-linux-${ARCH}.tar.bz2"
 TMP_DIR="$(mktemp -d)"
 trap 'rm -rf "${TMP_DIR}"' EXIT
 
-PROD_DEB="${TMP_DIR}/packages-microsoft-prod.deb"
-curl -fsSL -o "${PROD_DEB}" "https://packages.microsoft.com/config/${ID}/${REPO_VERSION}/packages-microsoft-prod.deb"
-dpkg -i "${PROD_DEB}"
-apt-get update -y
-
 # ---------------------------------------------------------------------------
-# Install, optionally pinned. Pinned versions are matched as a prefix of the
-# package version (1.8.0 matches 1.8.0-1).
+# Look up the published SHA256 digest for this asset. Fail closed if there is
+# none (older releases did not publish digests).
 # ---------------------------------------------------------------------------
-PACKAGE="sqlcmd"
-if [ "${VERSION}" != "latest" ]; then
-    VERSION="${VERSION#v}"
-    if ! [[ "${VERSION}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-        echo "ERROR: invalid version '${VERSION}' (expected e.g. 1.8.0 or 'latest')." >&2
-        exit 1
-    fi
-    PKG_VERSION="$(apt-cache madison sqlcmd | awk '{print $3}' | grep -E "^${VERSION//./\\.}(-|$)" | head -n1 || true)"
-    if [ -z "${PKG_VERSION}" ]; then
-        echo "ERROR: sqlcmd version '${VERSION}' not found in the Microsoft repository." >&2
-        exit 1
-    fi
-    PACKAGE="sqlcmd=${PKG_VERSION}"
+curl -fsSL -o "${TMP_DIR}/release.json" "https://api.github.com/repos/${REPO}/releases/tags/v${VERSION}"
+# Split the JSON into one line per asset (each starts with its API url), then
+# pick the digest from the line for our asset. Avoids needing jq.
+EXPECTED_SHA="$(tr -d '\n' < "${TMP_DIR}/release.json" \
+    | sed 's|"url": *"[^"]*/releases/assets/|\n&|g' \
+    | grep -E "\"name\": *\"${FILE}\"" \
+    | grep -oE '"digest": *"sha256:[0-9a-f]{64}"' \
+    | grep -oE '[0-9a-f]{64}' | head -n1 || true)"
+if [ -z "${EXPECTED_SHA}" ]; then
+    echo "ERROR: no SHA256 digest is published for ${FILE} in sqlcmd v${VERSION}; refusing to install unverified. Use a newer version." >&2
+    exit 1
 fi
 
-apt-get install -y --no-install-recommends "${PACKAGE}"
-rm -rf /var/lib/apt/lists/*
+echo "Downloading ${FILE} (v${VERSION})..."
+curl -fsSL -o "${TMP_DIR}/${FILE}" "https://github.com/${REPO}/releases/download/v${VERSION}/${FILE}"
+
+echo "Verifying SHA256 checksum..."
+echo "${EXPECTED_SHA}  ${TMP_DIR}/${FILE}" | sha256sum -c -
+
+mkdir "${TMP_DIR}/out"
+tar -xjf "${TMP_DIR}/${FILE}" -C "${TMP_DIR}/out"
+BIN="$(find "${TMP_DIR}/out" -type f -name sqlcmd | head -n1)"
+if [ -z "${BIN}" ]; then
+    echo "ERROR: 'sqlcmd' binary not found in ${FILE}." >&2
+    exit 1
+fi
+install -m 0755 "${BIN}" "${TARGET_DIR}/sqlcmd"
 
 if ! command -v sqlcmd >/dev/null 2>&1; then
     echo "ERROR: 'sqlcmd' was not found on PATH after installation." >&2

@@ -7,6 +7,6 @@ set -e
 source dev-container-features-test-lib
 
 check "sqlcmd on PATH"           bash -lc "command -v sqlcmd"
-check "pinned version installed" bash -lc "sqlcmd --version | grep -F 1.8.0"
+check "pinned version installed" bash -lc "sqlcmd --version | grep -F 1.10.0"
 
 reportResults

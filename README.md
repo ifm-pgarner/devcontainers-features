@@ -256,8 +256,11 @@ your CI secret store.
 ### What it installs
 
 - Microsoft's [`sqlcmd`](https://github.com/microsoft/go-sqlcmd) (go-sqlcmd)
-  from the official Microsoft apt repository (`packages.microsoft.com`), so the
-  package is GPG-verified by apt. Requires a Debian or Ubuntu base image.
+  prebuilt binary from the GitHub releases, installed to `/usr/local/bin` so
+  it's on `PATH` for every user. `latest` is resolved at build time and the
+  archive is verified against the SHA256 digest GitHub publishes for the asset.
+  Releases without a published digest (older than about v1.9) are refused.
+  Supports `amd64` and `arm64`, on any distro.
 
 Published image:
 
@@ -277,7 +280,7 @@ ghcr.io/ifm-pgarner/devcontainers-features/sqlcmd
 
 | Option    | Default  | Description                                                    |
 | --------- | -------- | -------------------------------------------------------------- |
-| `version` | `latest` | `sqlcmd` version to install (e.g. `1.8.0`).                    |
+| `version` | `latest` | `sqlcmd` version to install (e.g. `1.10.0`).                    |
 
 ### Using your host connection profiles
 
@@ -326,7 +329,7 @@ Notes:
 │   │   └── install.sh                  # Install logic (GitHub release → databricks)
 │   └── sqlcmd/
 │       ├── devcontainer-feature.json   # Feature metadata + options
-│       └── install.sh                  # Install logic (Microsoft apt repo → sqlcmd)
+│       └── install.sh                  # Install logic (GitHub release → sqlcmd)
 ├── test/
 │   ├── snow-cli/
 │   │   ├── test.sh                     # Default test
@@ -344,7 +347,7 @@ Notes:
 │   └── sqlcmd/
 │       ├── test.sh                     # Default test
 │       ├── scenarios.json              # Scenario definitions
-│       └── install_pinned_version.sh   # Scenario test (version=1.8.0)
+│       └── install_pinned_version.sh   # Scenario test (version=1.10.0)
 └── .github/workflows/
     ├── release.yaml                # Publish to GHCR + generate docs
     └── test.yaml                   # Run feature tests in CI
